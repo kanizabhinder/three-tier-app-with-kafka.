@@ -1,0 +1,89 @@
+services:
+  # ----------- Database -----------
+  db:
+    image: mysql:8
+    container_name: mysql-db
+    environment:
+      - MYSQL_ROOT_PASSWORD=rootpass
+      - MYSQL_DATABASE=flaskdb
+    ports:
+      - "3306:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-prootpass"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # ----------- Kafka (Redpanda) -----------
+  kafka:
+    image: redpandadata/redpanda:latest
+    container_name: redpanda
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp=1
+      - --memory=512M
+      - --reserve-memory=0M
+      - --node-id=0
+      - --check=false
+      - --kafka-addr=PLAINTEXT://0.0.0.0:9092
+      - --advertise-kafka-addr=PLAINTEXT://kafka:9092
+    ports:
+      - "9092:9092"
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster info >/dev/null 2>&1 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # ----------- Backend (Flask) -----------
+  backend:
+    build: ./Backend    # <-- match your folder name
+    container_name: flask-backend
+    environment:
+      - DB_HOST=db
+      - DB_USER=root
+      - DB_PASSWORD=rootpass
+      - DB_NAME=flaskdb
+      - KAFKA_BOOTSTRAP=kafka:9092
+      - KAFKA_TOPIC=customers
+    depends_on:
+      db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    ports:
+      - "5000:5000"
+
+  # ----------- Worker (Kafka consumer) -----------
+  worker:
+    build: ./worker
+    container_name: kafka-worker
+    environment:
+      - DB_HOST=db
+      - DB_USER=root
+      - DB_PASSWORD=rootpass
+      - DB_NAME=flaskdb
+      - KAFKA_BOOTSTRAP=kafka:9092
+      - KAFKA_TOPIC=customers
+      - GROUP_ID=customer-writer
+    depends_on:
+      db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+  # ----------- Frontend (Nginx) -----------
+  frontend:
+    build: ./frontend
+    container_name: nginx-frontend
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
+
+volumes:
+  db_data:
